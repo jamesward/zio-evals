@@ -127,6 +127,9 @@ object WorkspaceEvalRunner:
       measure:      (EvalArm, Workspace, Boolean) => Task[List[Measurement]] = (_, _, _) => ZIO.succeed(Nil),
       // Copies the workspace root to this host directory before release.
       exportTo:     Option[(EvalArm, String, Int) => Path] = None,
+      // Where each attempt's raw agent event stream is written live:
+      // (arm, model, sample, attempt) => file. See AgentRunRequest.streamLog.
+      streamLog:    Option[(EvalArm, String, Int, Int) => Path] = None,
   )
 
   def defaultFeedback(v: Verification): String =
@@ -172,7 +175,7 @@ object WorkspaceEvalRunner:
       for
         _  <- observer.sampleStarted(arm, modelId, sample)
         ws <- sandbox.provision(wsArm.workspace).mapError(_.toThrowable)
-        attempts <- attemptLoop(spec, arm, modelId, ws, agentLoop, verifier, config, observer)
+        attempts <- attemptLoop(spec, arm, modelId, sample, ws, agentLoop, verifier, config, observer)
         passed    = attempts.lastOption.exists(_.verification.passed)
         measured <- config.measure(arm, ws, passed).catchAllCause(c =>
                       ZIO.logErrorCause(s"measure failed for ${arm.name}", c).as(Nil)
@@ -200,6 +203,7 @@ object WorkspaceEvalRunner:
       spec:      EvalSpec,
       arm:       EvalArm,
       modelId:   String,
+      sample:    Int,
       ws:        Workspace,
       agentLoop: AgentLoop,
       verifier:  WorkspaceVerifier,
@@ -212,6 +216,7 @@ object WorkspaceEvalRunner:
         // A resumed session keeps its original system prompt.
         if session.isEmpty then arm.systemPrompt else None,
         workspace = Some(ws), resumeSessionId = session, timeout = Some(config.agentTimeout),
+        streamLog = config.streamLog.map(f => f(arm, modelId, sample, n)),
       )
       for
         start  <- Clock.nanoTime

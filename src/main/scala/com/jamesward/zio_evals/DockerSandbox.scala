@@ -20,10 +20,15 @@ object HostProcess:
       stdin:   Option[Array[Byte]] = None,
       env:     Map[String, String] = Map.empty,
       cwd:     Option[Path] = None,
+      // Writes stdout to this file as the process produces it (and keeps it),
+      // so a long run can be followed live; a temp file otherwise.
+      stdoutTo: Option[Path] = None,
   ): Task[Result] =
     ZIO.scoped {
       for
-        out  <- tempFile("out")
+        out  <- stdoutTo.fold(tempFile("out"))(p =>
+                  ZIO.attemptBlocking { Option(p.toAbsolutePath.getParent).foreach(Files.createDirectories(_)); p }
+                )
         err  <- tempFile("err")
         in   <- ZIO.foreach(stdin)(bytes => tempFile("in").tap(p => ZIO.attemptBlocking(Files.write(p, bytes))))
         proc <- ZIO.acquireRelease(
@@ -76,6 +81,10 @@ final case class DockerMount(host: String, container: String, readOnly: Boolean 
 //   * `env`          — environment for every command (merged under the
 //                      workspace spec's `env`).
 //   * `extraRunArgs` — any other `docker run` flags (resource limits, ...).
+//   * `dockerHost`   — the daemon to use (`docker -H`, for example
+//                      "unix:///tmp/evals/docker.sock" for a dedicated
+//                      docker-in-docker daemon); `None` = the CLI's default
+//                      (DOCKER_HOST or the current context).
 final case class DockerSandbox(
     defaultImage: String,
     workdir:      String = "/workspace",
@@ -87,7 +96,11 @@ final case class DockerSandbox(
     extraRunArgs: List[String] = Nil,
     namePrefix:   String = "zio-evals",
     docker:       String = "docker",
+    dockerHost:   Option[String] = None,
 ) extends Sandbox:
+
+  // The docker CLI invocation prefix, targeting `dockerHost` when set.
+  private[zio_evals] def cli: List[String] = docker :: dockerHost.toList.flatMap(h => List("-H", h))
 
   private val controlTimeout = 2.minutes
 
@@ -103,7 +116,7 @@ final case class DockerSandbox(
       List(spec.image.getOrElse(defaultImage), "infinity")
 
   private def control(args: List[String]): IO[SandboxError, HostProcess.Result] =
-    HostProcess.run(docker :: args, controlTimeout)
+    HostProcess.run(cli ++ args, controlTimeout)
       .mapError(e => SandboxError.Unavailable(s"docker ${args.headOption.getOrElse("")} failed: ${e.getMessage}"))
       .flatMap { r =>
         if r.exitCode == 0 then ZIO.succeed(r)
@@ -145,13 +158,14 @@ final case class DockerSandbox(
         timeout: Duration,
         stdin:   Option[Array[Byte]] = None,
         env:     Map[String, String] = Map.empty,
+        stdoutTo: Option[Path] = None,
     ): IO[SandboxError, ExecResult] =
       // `timeout` inside the container stops the in-container process too, not
       // just the host-side `docker exec` client; the host-side bound is a
       // backstop with a grace period.
       val secs    = math.max(1L, timeout.toSeconds)
       val bounded = List("timeout", "-k", "10", secs.toString) ++ argv
-      HostProcess.run(docker :: execArgs(container, bounded, stdin.nonEmpty, env), timeout.plus(30.seconds), stdin)
+      HostProcess.run(cli ++ execArgs(container, bounded, stdin.nonEmpty, env), timeout.plus(30.seconds), stdin, stdoutTo = stdoutTo)
         .mapError(e => SandboxError.ExecutionFailed(s"docker exec failed: ${e.getMessage}"))
         .flatMap { r =>
           if r.timedOut then ZIO.fail(SandboxError.TimedOut(s"command exceeded $timeout: ${argv.mkString(" ").take(200)}"))
@@ -186,16 +200,21 @@ object DockerSandbox:
       buildArgs:     Map[String, String] = Map.empty,
       docker:        String = "docker",
       timeout:       Duration = 30.minutes,
+      dockerHost:    Option[String] = None,
   ): Task[Unit] =
-    HostProcess.run(List(docker, "image", "inspect", tag), 1.minute).flatMap { r =>
+    val cli = docker :: dockerHost.toList.flatMap(h => List("-H", h))
+    HostProcess.run(cli ++ List("image", "inspect", tag), 1.minute).flatMap { r =>
       if r.exitCode == 0 then ZIO.unit
       else
         val args = buildArgs.toList.sortBy(_._1).flatMap((k, v) => List("--build-arg", s"$k=$v"))
         ZIO.logInfo(s"building image $tag from $dockerfileDir") *>
-          HostProcess.run(List(docker, "build", "-t", tag) ++ args ++ List(dockerfileDir.toAbsolutePath.toString), timeout).flatMap { b =>
+          HostProcess.run(cli ++ List("build", "-t", tag) ++ args ++ List(dockerfileDir.toAbsolutePath.toString), timeout).flatMap { b =>
             ZIO.fail(RuntimeException(s"docker build $tag failed (${b.exitCode}):\n${(b.stdout + b.stderr).takeRight(4000)}")).unless(b.exitCode == 0).unit
           }
     }
 
-  def isAvailable: UIO[Boolean] =
-    HostProcess.run(List("docker", "info", "--format", "{{.ServerVersion}}"), 30.seconds).map(_.exitCode == 0).orElseSucceed(false)
+  def isAvailable: UIO[Boolean] = isAvailable(None)
+
+  def isAvailable(dockerHost: Option[String]): UIO[Boolean] =
+    HostProcess.run(List("docker") ++ dockerHost.toList.flatMap(h => List("-H", h)) ++ List("info", "--format", "{{.ServerVersion}}"), 30.seconds)
+      .map(_.exitCode == 0).orElseSucceed(false)

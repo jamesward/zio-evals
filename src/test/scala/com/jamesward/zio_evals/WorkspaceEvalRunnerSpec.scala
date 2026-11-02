@@ -75,6 +75,16 @@ object WorkspaceEvalRunnerSpec extends ZIOSpecDefault:
                      WorkspaceEvalRunner.Config(maxAttempts = 2))
       yield assertTrue(!results.head.passed, results.head.attempts.size == 2)
     },
+    test("each attempt gets its own stream log path") {
+      for
+        seen    <- Ref.make(List.empty[AgentRunRequest])
+        prov    <- Ref.make(0)
+        cfg      = WorkspaceEvalRunner.Config(maxAttempts = 3,
+                     streamLog = Some((a, m, n, k) => java.nio.file.Paths.get(s"/logs/${a.name}-$m-$n-$k.jsonl")))
+        _       <- WorkspaceEvalRunner.run(spec0, List(arm), List("m"), 1, ScriptedAgent(2, seen), MemorySandbox(prov), verifier, cfg)
+        reqs    <- seen.get
+      yield assertTrue(reqs.map(_.streamLog.map(_.toString)) == List(Some("/logs/a-m-1-1.jsonl"), Some("/logs/a-m-1-2.jsonl")))
+    },
     test("measurements are taken from the finished workspace") {
       for
         seen    <- Ref.make(List.empty[AgentRunRequest])

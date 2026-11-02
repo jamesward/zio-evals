@@ -46,18 +46,28 @@ trait Workspace:
   def readFile(path: String): IO[SandboxError, Array[Byte]]
 
   // Runs an argv directly (no shell) with optional stdin and extra environment.
-  // The default quotes the argv into `run`, so existing implementations keep
+  // `stdoutTo` also writes stdout to that host file, live where the provider
+  // supports it (DockerSandbox does) and after completion otherwise. The
+  // default quotes the argv into `run`, so existing implementations keep
   // working; providers override it to avoid the shell and support stdin/env.
   def exec(
-      argv:    List[String],
-      timeout: Duration,
-      stdin:   Option[Array[Byte]] = None,
-      env:     Map[String, String] = Map.empty,
+      argv:     List[String],
+      timeout:  Duration,
+      stdin:    Option[Array[Byte]] = None,
+      env:      Map[String, String] = Map.empty,
+      stdoutTo: Option[Path] = None,
   ): IO[SandboxError, ExecResult] =
     if stdin.nonEmpty then ZIO.fail(SandboxError.Unavailable("this workspace does not support stdin"))
     else
       val exports = env.toList.map((k, v) => s"$k=${Workspace.shellQuote(v)}")
-      run((exports ++ argv.map(Workspace.shellQuote)).mkString(" "), timeout)
+      run((exports ++ argv.map(Workspace.shellQuote)).mkString(" "), timeout).tap { r =>
+        ZIO.foreachDiscard(stdoutTo)(p =>
+          ZIO.attemptBlocking {
+            Option(p.toAbsolutePath.getParent).foreach(java.nio.file.Files.createDirectories(_))
+            java.nio.file.Files.writeString(p, r.stdout)
+          }.orElseFail(SandboxError.ExecutionFailed(s"cannot write $p"))
+        )
+      }
 
   // Copies the workspace directory `path` (relative to `root`) into the host
   // directory `dest`, so a run's work product can be kept after the sandbox is

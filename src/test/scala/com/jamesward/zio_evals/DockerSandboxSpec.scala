@@ -19,7 +19,27 @@ object DockerSandboxSpec extends ZIOSpecDefault:
 
   private def utf8(b: Array[Byte]) = String(b, StandardCharsets.UTF_8)
 
+  // A second daemon to target with `dockerHost`, when one is running there
+  // (for example a docker-in-docker daemon whose socket is bind-mounted).
+  private val altHost: Option[String] = sys.env.get("ZIO_EVALS_ALT_DOCKER_HOST").filter(_.nonEmpty)
+
   def spec = suite("DockerSandbox")(
+    test("dockerHost prefixes every docker call with -H") {
+      val sb = DockerSandbox(image, dockerHost = Some("unix:///tmp/x.sock"))
+      assertTrue(sb.cli == List("docker", "-H", "unix:///tmp/x.sock"), DockerSandbox(image).cli == List("docker"))
+    },
+    test("dockerHost provisions the workspace on that daemon") {
+      ZIO.scoped {
+        for
+          host <- ZIO.fromOption(altHost).orElseFail(RuntimeException("unreachable: gated"))
+          ws   <- DockerSandbox(image, namePrefix = "zio-evals-alt", dockerHost = Some(host))
+                    .provision(WorkspaceSpec()).mapError(_.toThrowable)
+          name  = ws.asInstanceOf[DockerSandbox#DockerWorkspace].container
+          out  <- ws.run("echo hi", 30.seconds).mapError(_.toThrowable)
+          there <- HostProcess.run(List("docker", "-H", host, "ps", "-q", "--filter", s"name=$name"), 30.seconds)
+        yield assertTrue(out.stdout.trim == "hi", there.stdout.trim.nonEmpty)
+      }
+    } @@ TestAspect.ifEnvSet("ZIO_EVALS_ALT_DOCKER_HOST") @@ TestAspect.withLiveSystem,
     test("runArgs pins the image, user, network, mounts, groups and env") {
       val sb = DockerSandbox(image, user = Some("1000"), network = Some("host"),
         mounts = List(DockerMount("/var/run/docker.sock", "/var/run/docker.sock")), groupAdd = List("131"), env = Map("A" -> "1"))
@@ -46,6 +66,9 @@ object DockerSandboxSpec extends ZIOSpecDefault:
           pwd  <- ws.run("pwd && ls deep/dir", 30.seconds).mapError(_.toThrowable)
           fail <- ws.run("exit 3", 30.seconds).mapError(_.toThrowable)
           cat  <- ws.exec(List("sh", "-c", "cat; echo $X"), 30.seconds, Some("in".getBytes), Map("X" -> "y z")).mapError(_.toThrowable)
+          live  = Files.createTempFile("exec-stdout", ".log")
+          _    <- ws.exec(List("sh", "-c", "echo streamed"), 30.seconds, stdoutTo = Some(live)).mapError(_.toThrowable)
+          kept <- ZIO.attempt(Files.readString(live))
           tout <- ws.run("sleep 30", 2.seconds).either
           dest <- ZIO.attempt(Files.createTempDirectory("copy-out"))
           _    <- ws.copyOut(".", dest).mapError(_.toThrowable)
@@ -58,6 +81,7 @@ object DockerSandboxSpec extends ZIOSpecDefault:
           cat.stdout == "iny z\n",
           tout.isLeft || tout.exists(_.exitCode != 0),
           copied == "seeded",
+          kept == "streamed\n",
         )
       }
     },

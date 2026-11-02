@@ -81,6 +81,9 @@ final case class AgentRunRequest(
     workspace:       Option[Workspace] = None,
     resumeSessionId: Option[String] = None,
     timeout:         Option[Duration] = None,
+    // Where a workspace run writes the backend's raw event stream (for Claude,
+    // its stream-json) as it happens, to follow a long run live.
+    streamLog:       Option[java.nio.file.Path] = None,
 )
 
 // The provider-agnostic seam an eval arm runs against: a prompt plus the MCP

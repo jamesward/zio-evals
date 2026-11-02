@@ -138,7 +138,7 @@ final class ClaudeCliAgentLoop(
               "ENABLE_TOOL_SEARCH"              -> (if request.policy.toolSearch then "true" else "false"),
             )
       _ <- ZIO.logInfo(s"claude CLI request [$label] (timeout=$timeout, resume=${request.resumeSessionId.getOrElse("-")}): claude ${args.map(_.take(200)).mkString(" ")}")
-      res <- ws.exec("claude" :: args, timeout, env = env).mapError(_.toThrowable)
+      res <- ws.exec("claude" :: args, timeout, env = env, stdoutTo = request.streamLog).mapError(_.toThrowable)
       parsed = ClaudeStreamJson.parse(res.stdout)
       finalR <- ZIO.fromOption(parsed.finalResult).orElseFail(
                   RuntimeException(s"claude -p (workspace) exited ${res.exitCode} with no result line; stderr: ${res.stderr.takeRight(2000)}; stdout: ${res.stdout.takeRight(2000)}")
