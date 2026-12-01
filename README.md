@@ -288,8 +288,14 @@ forwards `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` into the workspace
 `KiroCliAgentLoop` does not support workspaces (it reports no token counts).
 
 `DockerSandbox` options: `user`, `network`, bind `mounts`, `groupAdd`, `env`,
-and `extraRunArgs` (resource limits, ulimits, ...). `DockerSandbox.ensureImage`
-builds an image from a Dockerfile directory unless the tag already exists.
+`extraRunArgs` (resource limits, ulimits, ...), and `dockerHost`, to run on a
+daemon other than the default one (for example a dedicated docker-in-docker
+daemon). `DockerSandbox.ensureImage` builds an image from a Dockerfile
+directory unless the tag already exists, also on a given `dockerHost`.
+
+`WorkspaceEvalRunner.Config.streamLog` writes each attempt's raw agent event
+stream (Claude Code's stream-json) to a host file as it arrives, so a long run
+can be followed live.
 Mounting the Docker socket (for Testcontainers inside the workspace) gives the
 agent's code control of the host's Docker daemon; only do that on a machine
 where that is acceptable.
@@ -327,7 +333,7 @@ The orchestration API is released in `zio-decisions` 0.1.0, which is the default
 ./sbta --server test
 ```
 
-For source-level development against `~/projects/zio-decisions`, add `-Dlocal`; the local source project then replaces the published artifact.
+For source-level development against the sibling checkouts `../zio-decisions` and `../zio-acp`, add `-Dlocal`; the local source projects then replace the published artifacts. The paths are relative to this checkout, so they also work when another build loads zio-evals from source.
 
 ### License
 

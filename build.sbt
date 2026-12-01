@@ -13,9 +13,10 @@ val zioVersion       = "2.1.27"
 val zioSchemaVersion = "1.9.2"
 
 val useLocal = sys.props.contains("local")
-// -Dlocal: zio-decisions and zio-acp from their sibling checkouts instead of their releases
-val localDecisionsCheckout = file("..").getAbsoluteFile / "zio-decisions"
-val localAcpCheckout = file("..").getAbsoluteFile / "zio-acp"
+// -Dlocal: zio-decisions and zio-acp from their sibling checkouts instead of their releases. The paths are relative,
+// so sbt resolves them against this build's directory, also when another build loads this one with -Dlocal.
+val localDecisionsCheckout = file("../zio-decisions")
+val localAcpCheckout = file("../zio-acp")
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"                   % zioVersion,
   "dev.zio" %% "zio-concurrent"        % zioVersion,
@@ -44,7 +45,6 @@ libraryDependencies ++= (if useLocal then Nil else Seq(
 
 lazy val root = (project in file(".")).dependsOn(
   (if !useLocal then Nil else List(localDecisionsCheckout, localAcpCheckout).map { dir =>
-    require(dir.exists, s"-Dlocal requires ${dir.getAbsolutePath}")
     RootProject(dir): ClasspathDep[ProjectReference]
   }) *
 )
