@@ -333,7 +333,7 @@ The orchestration API is released in `zio-decisions` 0.1.0, which is the default
 ./sbta --server test
 ```
 
-For source-level development against the sibling checkouts `../zio-decisions` and `../zio-acp`, add `-Dlocal`; the local source projects then replace the published artifacts. The paths are relative to this checkout, so they also work when another build loads zio-evals from source.
+For source-level development against the sibling checkouts `../zio-decisions` and `../zio-acp`, list them in a `.local-deps` file (one directory a line, gitignored; [sbt-local-deps](https://github.com/jamesward/sbt-local-deps)); the local source projects then replace the published artifacts.
 
 ### License
 
