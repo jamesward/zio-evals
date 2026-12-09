@@ -481,6 +481,17 @@ EvalRecords.append("tasks", Sample(at, "katas", Some("before"), passed = true, M
 EvalRecords.read[Outcome]("tasks")   // Task[List[Outcome]], oldest first
 ```
 
+### Breaking changes in 0.6.0
+
+`Atif.decode` now passes the [ATIF conformance suite](https://github.com/jamesward/atif-tck)
+(see its `reports/second-pass-zio-evals.md`):
+
+- Numbers must be JSON numbers: `"step_id": "2"` or `"cost_usd": "0.001"` no
+  longer decode. An integer may be written as `1.0`.
+- `schema_version` and a tool call's `arguments` are required, so
+  `Trajectory.schemaVersion` and `ToolCall.arguments` have no defaults: pass
+  `AtifVersion.Current` and `Json.Obj()`.
+
 ### Breaking changes in 0.5.0
 
 - `TranscriptSample` has a new `prompt` parameter, the run's prompt (the
