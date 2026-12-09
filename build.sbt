@@ -1,42 +1,14 @@
-organization := "com.jamesward"
+// zio-evals: the eval library (`core`, artifact `zio-evals`) and the trajectory inspector (`inspector`, artifact
+// `zio-evals-inspector`), whose page script is Scala.js (`inspector-js`, not published). Each module's settings are in
+// its own build.sbt; sbt 2 applies these to every project.
 
-name := "zio-evals"
+organization := "com.jamesward"
 
 scalaVersion := "3.10.1"
 
 scalacOptions ++= Seq(
   "-language:strictEquality",
   "-deprecation",
-)
-
-val zioVersion       = "2.1.27"
-val zioSchemaVersion = "1.9.2"
-
-libraryDependencies ++= Seq(
-  "dev.zio" %% "zio"                   % zioVersion,
-  "dev.zio" %% "zio-concurrent"        % zioVersion,
-  // The eval domain types derive `Schema`; the transcript is persisted as JSON
-  // by hosts via the schema-derived codec (EvalCodecs). zio-json (the AST +
-  // decoders the CLI backends parse with) comes in transitively via
-  // zio-schema-json.
-  "dev.zio" %% "zio-schema"            % zioSchemaVersion,
-  "dev.zio" %% "zio-schema-derivation" % zioSchemaVersion,
-  "dev.zio" %% "zio-schema-json"       % zioSchemaVersion,
-  // Derive provider structured-output JSON Schema documents from `Schema[T]`
-  // via zio-http's typed OpenAPI JsonSchema model (no hand-built JSON AST).
-  "dev.zio" %% "zio-http"              % "3.12.0",
-  // The bundled CLI agent backends (claude / kiro-cli) shell out via zio-process.
-  "dev.zio" %% "zio-process"           % "0.8.2",
-
-  "dev.zio" %% "zio-test"          % zioVersion % Test,
-  "dev.zio" %% "zio-test-sbt"      % zioVersion % Test,
-  "dev.zio" %% "zio-test-magnolia" % zioVersion % Test,
-)
-
-// ../zio-decisions or ../zio-acp listed in the gitignored .local-deps replaces its release (sbt-local-deps)
-libraryDependencies ++= Seq(
-  "com.jamesward" %% "zio-decisions" % "0.2.0",
-  "com.jamesward" %% "zio-acp"       % "0.1.0",
 )
 
 fork := true
@@ -68,3 +40,19 @@ ThisBuild / versionScheme := Some("semver-spec")
 skillsJarsOutputDir := Some(file(".kiro/skills"))
 
 libraryDependencies += "com.jamesward" % "skills" % "0.0.30" % Skills
+
+lazy val core = project in file("core")
+
+lazy val inspector = (project in file("inspector"))
+  .enablePlugins(Tailwind4sPlugin)
+  .dependsOn(core % "compile->compile;test->test")
+
+lazy val inspectorJs = (project in file("inspector-js"))
+  .enablePlugins(ScalaJSPlugin, Tailwind4sPlugin)
+
+lazy val root = (project in file("."))
+  .aggregate(core, inspector, inspectorJs)
+  .settings(publish / skip := true)
+
+// The trajectory inspector, on the given files or directories (`./sbta "inspector target/trajectories"`)
+addCommandAlias("inspector", "inspector/runMain com.jamesward.zio_evals.inspector.TrajectoryInspector")

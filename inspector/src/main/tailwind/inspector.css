@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+/* What Tailwind's utilities don't say: the trajectory inspector's few rules of its own. */
+@layer base {
+  html { color-scheme: dark; }
+  summary::-webkit-details-marker { color: #64748b; }
+  pre { tab-size: 2; }
+}
