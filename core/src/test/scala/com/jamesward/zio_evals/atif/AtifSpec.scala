@@ -81,7 +81,7 @@ object AtifSpec extends ZIOSpecDefault:
 
   private val agent = Agent("test-agent", "1.0")
 
-  private def trajectory(step: Step, more: Step*): Trajectory = Trajectory(agent, NonEmptyChunk(step, more*))
+  private def trajectory(step: Step, more: Step*): Trajectory = Trajectory(agent, NonEmptyChunk(step, more*), AtifVersion.Current)
 
   def spec = suite("ATIF")(
     test("reads the RFC example into the typed model") {
@@ -119,7 +119,7 @@ object AtifSpec extends ZIOSpecDefault:
           reasoningContent = Some("thinking"),
           metrics = Some(Metrics(promptTokens = Some(1))),
           llmCallCount = Some(0),
-          toolCalls = List(ToolCall(ToolCallId("a"), "f")),
+          toolCalls = List(ToolCall(ToolCallId("a"), "f", Json.Obj())),
           observation = Some(Observation(ObservationResult(sourceCallId = Some(ToolCallId("b"))))),
         ),
       ).copy(subagentTrajectories = List(
@@ -155,6 +155,51 @@ object AtifSpec extends ZIOSpecDefault:
         rejects(doc(step = """{"step_id": 1, "source": "user", "message": "hi", "timestamp": "yesterday"}""")),
         rejects(doc(step = """{"step_id": 1, "source": "system", "message": "x", "observation": {"results": [{"subagent_trajectory_ref": [{"session_id": "s"}]}]}}""")),
         rejects(doc(step = """{"step_id": 1, "source": "agent", "message": "x", "tool_calls": [{"tool_call_id": "a", "function_name": "f", "arguments": []}]}""")),
+      )
+    },
+    test("reads only JSON numbers where ATIF has numbers") {
+      def at(step: String, finalMetrics: String = "") =
+        Atif.decode(
+          s"""{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": [$step]$finalMetrics}"""
+        )
+      def agentStep(fields: String) = s"""{"step_id": 1, "source": "agent", "message": "x", $fields}"""
+      val quoted = List(
+        """{"step_id": "1", "source": "user", "message": "hi"}""",
+        agentStep(""""llm_call_count": "1""""),
+        agentStep(""""metrics": {"prompt_tokens": "100"}"""),
+        agentStep(""""metrics": {"prompt_tokens": " 10"}"""),
+        agentStep(""""metrics": {"cost_usd": "0.001"}"""),
+        agentStep(""""metrics": {"logprobs": ["-0.1"]}"""),
+        agentStep(""""metrics": {"completion_token_ids": ["7"]}"""),
+        """{"step_id": 1, "source": "user", "message": [{"type": "audio", "source": {"media_type": "audio/wav", "path": "a.wav", "duration_sec": "3.2"}}]}""",
+      )
+      val user = """{"step_id": 1, "source": "user", "message": "hi"}"""
+      assertTrue(
+        quoted.forall(step => at(step).isLeft),
+        at(user, """, "final_metrics": {"total_prompt_tokens": "220"}""").isLeft,
+        at(user, """, "final_metrics": {"total_cost_usd": "0.001"}""").isLeft,
+        at(user, """, "final_metrics": {"total_steps": true}""").isLeft,
+        at("""{"step_id": "1", "source": "user", "message": "hi"}""").left.exists(_.contains("expected an integer, got the string \"1\"")),
+        at("""{"step_id": 1.5, "source": "user", "message": "hi"}""").left.exists(_.contains("expected an integer, got 1.5")),
+        at("""{"step_id": 1.0, "source": "user", "message": "hi"}""").map(_.steps.head.stepId) == Right(1),
+        at(agentStep(""""metrics": {"prompt_tokens": 1e2, "cost_usd": 0.5, "logprobs": [-1, -0.25]}"""))
+          .map(_.steps.head match
+            case a: Step.Agent => a.metrics.map(m => (m.promptTokens, m.costUsd, m.logprobs))
+            case _             => None) == Right(Some((Some(100L), Some(0.5), List(-1.0, -0.25)))),
+      )
+    },
+    test("requires the fields ATIF requires") {
+      val user = """[{"step_id": 1, "source": "user", "message": "hi"}]"""
+      assertTrue(
+        Atif.decode(s"""{"agent": {"name": "a", "version": "1"}, "steps": $user}""").left.exists(_.contains("schema_version")),
+        Atif.decode(
+          s"""{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": $user,
+             |"subagent_trajectories": [{"trajectory_id": "s", "agent": {"name": "b", "version": "1"}, "steps": $user}]}""".stripMargin
+        ).isLeft,
+        Atif.decode(
+          """{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": [{"step_id": 1, "source": "agent", "message": "x",
+            |"tool_calls": [{"tool_call_id": "c", "function_name": "f"}]}]}""".stripMargin
+        ).left.exists(_.contains("arguments")),
       )
     },
     test("a subagent ref reads every resolvable form") {

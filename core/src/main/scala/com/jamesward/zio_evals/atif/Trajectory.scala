@@ -14,7 +14,9 @@ import AtifJson.given
 final case class Trajectory(
     agent: Agent,
     steps: NonEmptyChunk[Step],
-    @fieldName("schema_version") schemaVersion: AtifVersion = AtifVersion.Current,
+    // Required on the wire, so no default here: a default would also be the
+    // decoder's value for a document that leaves the field out.
+    @fieldName("schema_version") schemaVersion: AtifVersion,
     @fieldName("session_id") sessionId: Option[SessionId] = None,
     @fieldName("trajectory_id") trajectoryId: Option[TrajectoryId] = None,
     notes: Option[String] = None,

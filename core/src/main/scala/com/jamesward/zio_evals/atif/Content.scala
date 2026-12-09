@@ -3,6 +3,7 @@ package com.jamesward.zio_evals.atif
 import zio.json.ast.Json
 import zio.schema.{ derived, Schema }
 import zio.schema.annotation.{ caseName, caseNameAliases, discriminatorName, fieldName, rejectExtraFields }
+import AtifJson.given
 
 // A step's `message` or an observation result's `content`: plain text, or
 // (v1.6+) a list of text, image and audio parts.

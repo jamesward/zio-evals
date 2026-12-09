@@ -42,7 +42,7 @@ object TranscriptTrajectory:
     for
       steps   <- steps(prompt, events, timeline)
       metrics <- finalMetrics(usage, steps.length)
-    yield Trajectory(agent, steps, finalMetrics = Some(metrics))
+    yield Trajectory(agent, steps, AtifVersion.Current, finalMetrics = Some(metrics))
 
   def steps(prompt: String, events: List[TranscriptEvent], timeline: Option[Timeline] = None): Either[String, NonEmptyChunk[Step]] =
     val aligned = timeline.filter(_.offsetsMs.length == events.length)

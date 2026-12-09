@@ -56,8 +56,9 @@ object TrajectoryInspectorSpec extends ZIOSpecDefault:
         Agent("a", "1"),
         zio.NonEmptyChunk(
           Step.User(1, Content("go"), at(0)),
-          Step.Agent(2, Content("done"), at(0), toolCalls = List(ToolCall(ToolCallId("c1"), "read", extra = call)), extra = extra),
+          Step.Agent(2, Content("done"), at(0), toolCalls = List(ToolCall(ToolCallId("c1"), "read", zio.json.ast.Json.Obj(), extra = call)), extra = extra),
         ),
+        com.jamesward.zio_evals.atif.AtifVersion.Current,
       )
       val index = TrajectoryIndex.of(Atif.encode(trajectory.toOption.get))
       val entries = index.summary.entries

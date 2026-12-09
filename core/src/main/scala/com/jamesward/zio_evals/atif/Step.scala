@@ -81,7 +81,8 @@ object ReasoningEffort:
 final case class ToolCall(
     @fieldName("tool_call_id") id: ToolCallId,
     @fieldName("function_name") functionName: String,
-    arguments: Json.Obj = Json.Obj(),
+    // Required on the wire (`{}` when there are none), so no default here.
+    arguments: Json.Obj,
     extra: Option[Json.Obj] = None,
 ) derives Schema, CanEqual
 

@@ -1,5 +1,6 @@
 package com.jamesward.zio_evals.atif
 
+import scala.util.Try
 import zio.json.ast.Json
 import zio.schema.Schema
 import zio.schema.codec.JsonCodec
@@ -16,6 +17,34 @@ object AtifJson:
     JsonCodec.Configuration(explicitNulls = JsonCodec.ExplicitConfig(encoding = false, decoding = false))
 
   given Schema[Json] = schemaJson
+
+  // ATIF's numbers are JSON numbers. zio-json's own decoders also read a number
+  // written as a string ("2", " 10"), so these read the JSON value and accept
+  // only a number. An integer may be written with a zero fraction (`1.0`), as
+  // JSON Schema's "integer" allows.
+  given Schema[Int]    = number("an integer", n => integral(n).flatMap(i => Try(i.intValueExact).toOption), Json.Num(_))
+  given Schema[Long]   = number("an integer", n => integral(n).flatMap(i => Try(i.longValueExact).toOption), Json.Num(_))
+  given Schema[Double] = number("a number", n => Some(n.doubleValue), Json.Num(_))
+
+  private def integral(n: java.math.BigDecimal): Option[java.math.BigInteger] =
+    Try(n.toBigIntegerExact).toOption
+
+  private def number[A](expected: String, read: java.math.BigDecimal => Option[A], write: A => Json): Schema[A] =
+    schemaJson.transformOrFail(
+      {
+        case Json.Num(n) => read(n).toRight(s"expected $expected, got $n")
+        case json        => Left(s"expected $expected, got ${kind(json)}")
+      },
+      a => Right(write(a)),
+    )
+
+  private def kind(json: Json): String = json match
+    case Json.Str(s)  => s"the string \"$s\""
+    case _: Json.Bool => "a boolean"
+    case _: Json.Arr  => "an array"
+    case _: Json.Obj  => "an object"
+    case Json.Null    => "null"
+    case _: Json.Num  => "a number"
 
   given Schema[Json.Obj] = schemaJson.transformOrFail(
     {
