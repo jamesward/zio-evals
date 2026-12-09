@@ -10,6 +10,10 @@ libraryDependencies ++= Seq(
 // its pages and of its script (the linked inspector.js, one of its resources), into the resources it serves as /static
 tailwind4sTarget := (Compile / resourceManaged).value / "zio-evals-inspector"
 
+// The script's classes, from its sources: the linked inspector.js lands a few seconds after linking reports done (sbt
+// 2), so on a fresh build it isn't there yet when the classes are scanned
+tailwind4sScan := Def.uncached(tailwind4sScan.value ++ (LocalProject("inspectorJs") / Compile / unmanagedSources).value)
+
 // Its script, linked for release from inspector-js, as the resource `zio-evals-inspector/inspector.js`
 Compile / unmanagedResourceDirectories +=
   (LocalProject("inspectorJs") / Compile / fullLinkJS / scalaJSLinkerOutputDirectory).value.getParentFile
