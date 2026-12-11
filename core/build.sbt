@@ -22,7 +22,7 @@ libraryDependencies ++= Seq(
 
 // ../zio-decisions or ../zio-acp listed in the gitignored .local-deps replaces its release (sbt-local-deps)
 libraryDependencies ++= Seq(
-  "com.jamesward" %% "zio-decisions" % "0.2.0",
+  "com.jamesward" %% "zio-decisions" % "0.2.1",
   "com.jamesward" %% "zio-acp"       % "0.1.0",
 )
 
