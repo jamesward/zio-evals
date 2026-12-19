@@ -6,6 +6,7 @@ import zio.schema.*
 import java.nio.file.Path
 import java.util.Locale
 import scala.util.Try
+import com.jamesward.zio_evals.atif.AtifJson.{ given Schema[zio.json.ast.Json] }
 
 // Workspace evals: the agent works inside a sandboxed `Workspace` (it builds,
 // tests, and iterates there), a `WorkspaceVerifier` checks the workspace's
@@ -88,8 +89,9 @@ final case class WorkspaceAttempt(
 ):
   // The attempt's prompt, events and usage. The sample's `modelId` is not part
   // of an attempt, so the agent names no model.
-  def trajectory: Either[String, atif.Trajectory] =
-    TranscriptTrajectory.trajectory(TranscriptTrajectory.agent(None), prompt, events, usage.runUsage, timeline)
+  def trajectory: Either[String, atif.TrajectoryEntry] =
+    TranscriptTrajectory.trajectory(TranscriptTrajectory.EmbeddedId, TranscriptTrajectory.agent(None), prompt, events,
+      usage.runUsage, timeline)
 
 object WorkspaceAttempt:
   given CanEqual[WorkspaceAttempt, WorkspaceAttempt] = CanEqual.derived
@@ -104,16 +106,18 @@ object WorkspaceAttempt:
       usage:        WorkspaceTotals,
       verification: Verification,
       verifyMs:     Long,
-      trajectory:   atif.Trajectory,
+      trajectory:   zio.json.ast.Json,
   ) derives Schema
 
   given Schema[WorkspaceAttempt] = Schema[Wire].transformOrFail(
     wire =>
-      TranscriptTrajectory.events(wire.trajectory.steps).map(run =>
+      TranscriptTrajectory.fromJson(wire.trajectory).flatMap(t => TranscriptTrajectory.events(t.steps)).map(run =>
         WorkspaceAttempt(wire.attempt, run.prompt, wire.answer, wire.error, wire.wallMs, wire.usage, wire.verification,
           wire.verifyMs, run.events, run.timeline)
       ),
-    a => a.trajectory.map(Wire(a.attempt, a.answer, a.error, a.wallMs, a.usage, a.verification, a.verifyMs, _)),
+    a =>
+      a.trajectory.flatMap(TranscriptTrajectory.toJson)
+        .map(Wire(a.attempt, a.answer, a.error, a.wallMs, a.usage, a.verification, a.verifyMs, _)),
   )
 
 final case class WorkspaceSampleResult(

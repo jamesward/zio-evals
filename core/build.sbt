@@ -20,6 +20,10 @@ libraryDependencies ++= Seq(
   "dev.zio" %% "zio-test-magnolia" % Versions.zio % Test,
 )
 
+// zio-schema's derivation of a case class of more than 22 fields with a required one (ATIF v2's Trajectory)
+// generates code that catches Throwable (DeriveSchema.scala), which an @nowarn can't reach.
+scalacOptions += "-Wconf:msg=Catching Throwable&src=.*DeriveSchema.*:s"
+
 // ../zio-decisions or ../zio-acp listed in the gitignored .local-deps replaces its release (sbt-local-deps)
 libraryDependencies ++= Seq(
   "com.jamesward" %% "zio-decisions" % "0.2.1",
@@ -37,3 +41,11 @@ Compile / sourceGenerators += Def.task {
        |""".stripMargin)
   Seq(file)
 }.taskValue
+
+// The ATIF TCK adapter's classpath (core/src/test/atif-tck/run.sh runs it): `./sbta core/atifTckClasspath`.
+lazy val atifTckClasspath = taskKey[Unit]("Writes the test classpath the ATIF TCK adapter runs with")
+atifTckClasspath := Def.uncached {
+  val converter = fileConverter.value
+  val classpath = (Test / fullClasspath).value.map(a => converter.toPath(a.data)).mkString(java.io.File.pathSeparator)
+  IO.write(baseDirectory.value / "target" / "atif-tck-classpath", classpath)
+}

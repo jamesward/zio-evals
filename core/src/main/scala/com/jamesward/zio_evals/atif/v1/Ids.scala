@@ -1,4 +1,4 @@
-package com.jamesward.zio_evals.atif
+package com.jamesward.zio_evals.atif.v1
 
 import java.time.{ Instant, LocalDate, LocalDateTime, OffsetDateTime }
 import scala.util.Try

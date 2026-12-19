@@ -1,4 +1,4 @@
-package com.jamesward.zio_evals.atif
+package com.jamesward.zio_evals.atif.v1
 
 // A broken ATIF rule, at a JSON path in the document (`steps[2].tool_calls`).
 final case class AtifViolation(path: String, message: String) derives CanEqual:

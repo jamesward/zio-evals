@@ -5,45 +5,28 @@ import zio.schema.{ derived, Schema }
 import zio.schema.annotation.fieldName
 import AtifJson.given
 
-// The `extra` fields zio-evals writes and its inspector reads: what ATIF has no
-// field for (when each call, result and message happened, a result's failure,
-// each exchange with a model whole). Another producer uses them to be read the
-// same way; one with an `extra` of other shapes is shown as it is.
+// The extension payloads zio-evals writes and its inspector reads, under the
+// namespace `com.jamesward.zio-evals`: what ATIF has no field for. Another
+// producer uses them to be read the same way; other extensions are shown as
+// they are.
 object Extra:
 
-  // An agent or system step's `extra`.
-  final case class Step(
-      // since the previous step's last event
-      @fieldName("duration_ms") durationMs: Option[Long] = None,
-      // the message's time, when it isn't the step's first event
-      @fieldName("message_timestamp") messageTimestamp: Option[Timestamp] = None,
-      // the exchanges with models that made the step, in order
-      exchanges: List[Exchange] = Nil,
-  ) derives Schema
+  val Namespace: Either[String, com.jamesward.zio_evals.atif.Namespace] =
+    com.jamesward.zio_evals.atif.Namespace.from("com.jamesward.zio-evals")
 
-  // A tool call's `extra`.
-  final case class ToolCall(
+  // A step's: each exchange with a model that made it, in order.
+  final case class Step(exchanges: List[Exchange] = Nil) derives Schema
+
+  // An action's.
+  final case class Action(
       // the call's input as the agent wrote it, when it isn't exactly a compact JSON object
       @fieldName("raw_input") rawInput: Option[String] = None,
-      timestamp: Option[Timestamp] = None,
+      // a result no call of the step made (the action has its output, but wasn't invoked in the step's content)
+      uncalled: Option[Boolean] = None,
   ) derives Schema
 
-  // An observation result's `extra`.
-  final case class Result(
-      @fieldName("is_error") isError: Option[Boolean] = None,
-      // the tool, when no call of the step is the result's
-      @fieldName("tool_name") toolName: Option[String] = None,
-      timestamp: Option[Timestamp] = None,
-      // since its call
-      @fieldName("duration_ms") durationMs: Option[Long] = None,
-  ) derives Schema
-
-  // A step's `metrics.extra`.
-  final case class Metrics(
-      @fieldName("cache_creation_input_tokens") cacheCreationTokens: Option[Long] = None,
-      // the LLM call's time, when it isn't the step's first event
-      timestamp: Option[Timestamp] = None,
-  ) derives Schema
+  // A content part's or a step metrics': when it happened, where that isn't the step's start.
+  final case class Timed(timestamp: Option[Timestamp] = None) derives Schema
 
   // One exchange with a model (an LLM, a decision model), request and response
   // whole: what a replay of it needs. `kind` is the producer's ("llm",
@@ -60,10 +43,17 @@ object Extra:
       @fieldName("output_tokens") outputTokens: Option[Long] = None,
   ) derives Schema
 
-  // `a` as an `extra`, or none when it sets nothing.
-  def write[A: Schema](a: A): Either[String, Option[Json.Obj]] =
-    AtifJson.toObj(a).map(obj => Option.when(obj.fields.nonEmpty)(obj))
+  // `a` as an object's `extensions`, or none when it sets nothing.
+  def write[A: Schema](a: A): Either[String, Option[Extensions]] =
+    for
+      ns  <- Namespace
+      obj <- AtifJson.toObj(a)
+    yield Option.when(obj.fields.nonEmpty)(Map(ns -> obj))
 
-  // An `extra` as `A`; no `extra` is `A` with nothing set.
-  def read[A](extra: Option[Json.Obj])(using schema: Schema[A]): Either[String, A] =
-    AtifJson.fromObj[A](extra.getOrElse(Json.Obj()))
+  // Adds `a` to existing extensions.
+  def add[A: Schema](a: A, to: Option[Extensions]): Either[String, Option[Extensions]] =
+    write(a).map(ours => ours.fold(to)(o => Some(to.getOrElse(Map.empty) ++ o)))
+
+  // zio-evals' payload in `extensions` as `A`; none is `A` with nothing set.
+  def read[A](extensions: Option[Extensions])(using schema: Schema[A]): Either[String, A] =
+    Namespace.flatMap(ns => AtifJson.fromObj[A](extensions.flatMap(_.get(ns)).getOrElse(Json.Obj())))

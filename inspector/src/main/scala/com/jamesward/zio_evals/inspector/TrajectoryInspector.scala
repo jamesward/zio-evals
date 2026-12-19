@@ -19,14 +19,14 @@ import com.jamesward.tailwind4s.tw
 // and its whole ATIF.
 //
 // Only on the loopback address, with no authentication: trajectories hold
-// prompts, tool data and model output. It serves only the `.json` files under
-// the paths it's given:
+// prompts, tool data and model output. It serves only the `.json` and `.jsonl`
+// files (ATIF v2's `.atif.jsonl`) under the paths it's given:
 //
 //   runMain com.jamesward.zio_evals.inspector.TrajectoryInspector [--port 8078] [file-or-directory …]
 //
 // With no paths: `target/trajectories` (where `TrajectoryFiles` writes). The
-// pages list every `.json` file under the paths, flat, each named relative to
-// the path it's under (`20261208-084949/arm/model/sample-1.json`).
+// pages list every such file under the paths, flat, each named relative to
+// the path it's under (`20261208-084949/arm/model/sample-1.atif.jsonl`).
 // Its script (`inspector-js`, Scala.js) and stylesheet (Tailwind, compiled by
 // tailwind4s for the classes of the pages and the script) are built with
 // zio-evals and served from the classpath.
@@ -34,13 +34,13 @@ object TrajectoryInspector extends ZIOAppDefault:
 
   val DefaultPort = 8078
 
-  // How deep under a directory the inspector looks (`<arm>/<model>/sample-1.json` is 3).
+  // How deep under a directory the inspector looks (`<arm>/<model>/sample-1.atif.jsonl` is 3).
   private val Depth = 5
 
   // A file the inspector serves: its name on the pages (relative to the path it's under), and where it is.
   final case class Listed(name: String, file: FilePath)
 
-  // The `.json` files under `roots`, newest first; a file of the roots is named by its file name.
+  // The `.json` and `.jsonl` files under `roots`, newest first; a file of the roots is named by its file name.
   def files(roots: List[FilePath]): Task[List[Listed]] =
     ZIO.attemptBlocking:
       roots.map(_.toAbsolutePath.normalize).flatMap: root =>
@@ -53,8 +53,10 @@ object TrajectoryInspector extends ZIOAppDefault:
     val listed = Try(Using.resource(Files.list(dir))(_.iterator.asScala.toList)).getOrElse(Nil)
     listed.flatMap: p =>
       if Files.isDirectory(p) then (if depth > 1 then under(p, depth - 1) else Nil)
-      else if p.getFileName.toString.endsWith(".json") && Files.isRegularFile(p) then List(p)
+      else if served(p.getFileName.toString) && Files.isRegularFile(p) then List(p)
       else Nil
+
+  private def served(name: String): Boolean = name.endsWith(".json") || name.endsWith(".jsonl")
 
   // The indexed files, each kept until it changes (its size or last change).
   final case class Cache(entries: Ref[Map[FilePath, ((Long, Long), TrajectoryIndex.Index)]]):
@@ -106,7 +108,7 @@ object TrajectoryInspector extends ZIOAppDefault:
 
   def filesPage(files: List[Listed]): Dom =
     page("files",
-      if files.isEmpty then p(`class` := tw"text-slate-400", "No .json files under the inspector's paths.")
+      if files.isEmpty then p(`class` := tw"text-slate-400", "No .json or .jsonl files under the inspector's paths.")
       else
         table(
           `class` := tw"w-full",

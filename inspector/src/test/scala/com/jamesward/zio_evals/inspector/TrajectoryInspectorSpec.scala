@@ -8,7 +8,7 @@ import zio.*
 import zio.http.*
 import zio.test.*
 import com.jamesward.zio_evals.*
-import com.jamesward.zio_evals.atif.Atif
+import com.jamesward.zio_evals.atif.{ Atif, TrajectoriesDocument }
 
 object TrajectoryInspectorSpec extends ZIOSpecDefault:
   import TrajectoryFixtures.*
@@ -24,7 +24,7 @@ object TrajectoryInspectorSpec extends ZIOSpecDefault:
 
   def spec = suite("trajectory inspector")(
     test("every step, call and result is an entry, with its span, tokens and trajectory") {
-      val index = TrajectoryIndex.of(sample.trajectory.map(t => Atif.encode(t)).toOption.get)
+      val index = TrajectoryIndex.of(sample.trajectory.map(t => Atif.encode(TrajectoriesDocument(List(t)))).toOption.get)
       val entries = index.summary.entries
       val t = index.summary.trajectories.head
       def kinds = entries.map(_.kind.toString).toList
@@ -49,18 +49,15 @@ object TrajectoryInspectorSpec extends ZIOSpecDefault:
       val decided = Extra.Exchange("decision", "jev", at(0), Some(300L), zio.json.ast.Json.Obj("q" -> zio.json.ast.Json.Num(1)),
         Some(zio.json.ast.Json.Obj("a" -> zio.json.ast.Json.Num(2))), inputTokens = Some(7000L), outputTokens = Some(30L))
       val failed = Extra.Exchange("llm", "m", at(300), Some(900L), zio.json.ast.Json.Obj(), error = Some("503 overloaded"))
-      val trajectory = for
-        extra <- Extra.write(Extra.Step(exchanges = List(decided, failed)))
-        call  <- Extra.write(Extra.ToolCall(timestamp = at(1200)))
-      yield Trajectory(
-        Agent("a", "1"),
-        zio.NonEmptyChunk(
-          Step.User(1, Content("go"), at(0)),
-          Step.Agent(2, Content("done"), at(0), toolCalls = List(ToolCall(ToolCallId("c1"), "read", zio.json.ast.Json.Obj(), extra = call)), extra = extra),
-        ),
-        com.jamesward.zio_evals.atif.AtifVersion.Current,
-      )
-      val index = TrajectoryIndex.of(Atif.encode(trajectory.toOption.get))
+      val document = Extra.write(Extra.Step(exchanges = List(decided, failed))).map { extensions =>
+        TrajectoriesDocument(List(TrajectoryEntry(TrajectoryId("t"), Trajectory(agent = AgentMetadata(AgentName("a"))), List(
+          Step(StepId.First, source = StepSource.User, startTime = at(0), content = List(OutputPart.Text("go"))),
+          Step(StepId.First.next, source = StepSource.Agent, startTime = at(0),
+            content = List(OutputPart.Text("done"), ActionMarker(ActionId("c1"))),
+            actions = List(Action(ActionId("c1"), name = ToolName("read"), startTime = at(1200))), extensions = extensions),
+        ))))
+      }
+      val index = TrajectoryIndex.of(Atif.encode(document.toOption.get))
       val entries = index.summary.entries
       val exchanges = entries.filter(e => e.kind == TrajectoryIndex.Kind.Exchange || e.kind == TrajectoryIndex.Kind.ExchangeFailed)
       val parts = index.details(exchanges.head.i).parts.map(_.label)
@@ -76,7 +73,7 @@ object TrajectoryInspectorSpec extends ZIOSpecDefault:
         index.summary.totals.exists(t => t.kind == TrajectoryIndex.Kind.Exchange && t.count == 1 && t.ms == 300L),
       )
     },
-    test("finds the trajectories in any JSON: an EvalTranscript's samples, embedded subagents; and says which aren't valid") {
+    test("finds the trajectories in any JSON: an EvalTranscript's samples, ATIF v1 (embedded subagents too); and says which aren't valid") {
       val transcript = EvalCodecs.encode(EvalTranscript.of(List(sample, sample.copy(verdict = EvalVerdict.Fail))))
       val broken = """{"list":[{"schema_version":"ATIF-v1.8","agent":{"name":"a","version":"1"},"steps":[]}]}"""
       val nested =
@@ -110,7 +107,7 @@ object TrajectoryInspectorSpec extends ZIOSpecDefault:
         js     <- get(routes, "/static/inspector.js")
         css    <- get(routes, "/static/inspector.css")
       yield assertTrue(
-        files._1 == 200, files._2.contains("sample-1.json"), files._2.contains("/static/inspector.css"), !files._2.contains("tailwindcss"),
+        files._1 == 200, files._2.contains("sample-1.atif.jsonl"), files._2.contains("/static/inspector.css"), !files._2.contains("tailwindcss"),
         file.contains("/"), files._2.contains(s">$file<"), !files._2.contains(dir.toString),
         page._2.contains(s"data-file=\"$file\""), whole._1 == 404,
         // a file's time in UTC, shown in the browser's time zone by the page's script

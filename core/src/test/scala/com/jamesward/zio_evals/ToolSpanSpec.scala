@@ -2,7 +2,7 @@ package com.jamesward.zio_evals
 
 import zio.json.ast.Json
 import zio.test.*
-import com.jamesward.zio_evals.atif.Step
+import com.jamesward.zio_evals.atif.{ Extensions, Namespace }
 
 object ToolSpanSpec extends ZIOSpecDefault:
   import TrajectoryFixtures.*
@@ -21,16 +21,15 @@ object ToolSpanSpec extends ZIOSpecDefault:
     test("a call with no result, or no times, has no span") {
       val (events, timeline) = Timeline.of(startedAt, List(unfinished -> 100L))
       def spans(timed: Option[Timeline]) =
-        TranscriptTrajectory.trajectory(TranscriptTrajectory.agent(None), "p", events, RunUsage.zero, timed).flatMap(ToolSpan.of)
+        TranscriptTrajectory.trajectory(TranscriptTrajectory.EmbeddedId, TranscriptTrajectory.agent(None), "p", events,
+          RunUsage.zero, timed).flatMap(ToolSpan.of)
       assertTrue(spans(Some(timeline)) == Right(Nil), sample.copy(timeline = None).trajectory.flatMap(ToolSpan.of) == Right(Nil))
     },
-    test("an extra zio-evals can't read is an error, not a missing span") {
-      val bad = Some(Json.Obj("timestamp" -> Json.Num(5)))
+    test("a zio-evals extension it can't read is an error, not a missing span") {
+      val bad: Option[Extensions] =
+        Namespace.from("com.jamesward.zio-evals").toOption.map(ns => Map(ns -> Json.Obj("uncalled" -> Json.Num(5))))
       val broken = sample.trajectory.map(t =>
-        t.copy(steps = t.steps.map {
-          case step: Step.Agent => step.copy(toolCalls = step.toolCalls.map(_.copy(extra = bad)))
-          case step             => step
-        })
+        t.copy(steps = t.steps.map(step => step.copy(actions = step.actions.map(_.copy(extensions = bad)))))
       )
       assertTrue(broken.flatMap(ToolSpan.of).isLeft)
     },

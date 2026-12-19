@@ -2,7 +2,9 @@ package com.jamesward.zio_evals
 
 import java.time.Instant
 import zio.schema.*
-import com.jamesward.zio_evals.atif.Trajectory
+import zio.json.ast.Json
+import com.jamesward.zio_evals.atif.AtifJson.{ given Schema[Json] }
+import com.jamesward.zio_evals.atif.TrajectoryEntry
 
 // The full agent transcript for an eval run — every turn: the agent's visible
 // messages, its thinking/reasoning, each tool call + the result it got back,
@@ -79,8 +81,8 @@ object RunUsage:
 // One sample's conversation: the prompt and the ordered events (and when they
 // happened, when the backend saw that), what the run used, plus the scored outcome the judge assigned. `arm` and `modelId` let a
 // multi-arm/multi-model run's transcript be grouped on read. In JSON the prompt,
-// events and usage are the ATIF `trajectory` (usage as its `final_metrics`), so
-// a host can store that field as a trajectory file.
+// events and usage are the ATIF v2 `trajectory` (usage as its `final_metrics`):
+// its records, so a host can store that field as a trajectory file a line each.
 final case class TranscriptSample(
     arm:       String,
     modelId:   String,
@@ -92,8 +94,9 @@ final case class TranscriptSample(
     usage:     RunUsage = RunUsage.zero,
     timeline:  Option[Timeline] = None,
 ):
-  def trajectory: Either[String, Trajectory] =
-    TranscriptTrajectory.trajectory(TranscriptTrajectory.agent(Some(modelId)), prompt, events, usage, timeline)
+  def trajectory: Either[String, TrajectoryEntry] =
+    TranscriptTrajectory.trajectory(TranscriptTrajectory.EmbeddedId, TranscriptTrajectory.agent(Some(modelId)), prompt,
+      events, usage, timeline)
 
 object TranscriptSample:
   given CanEqual[TranscriptSample, TranscriptSample] = CanEqual.derived
@@ -104,30 +107,34 @@ object TranscriptSample:
       answer:     String,
       verdict:    EvalVerdict,
       rationale:  String,
-      trajectory: Trajectory,
+      trajectory: Json,
   ) derives Schema
 
   given Schema[TranscriptSample] = Schema[Wire].transformOrFail(
     wire =>
       for
-        run   <- TranscriptTrajectory.events(wire.trajectory.steps)
-        usage <- TranscriptTrajectory.usage(wire.trajectory.finalMetrics)
+        trajectory <- TranscriptTrajectory.fromJson(wire.trajectory)
+        run        <- TranscriptTrajectory.events(trajectory.steps)
+        usage      =  TranscriptTrajectory.usage(trajectory.trajectory.finalMetrics)
       yield TranscriptSample(wire.arm, wire.modelId, run.prompt, run.events, wire.answer, wire.verdict, wire.rationale, usage,
         run.timeline),
-    sample => sample.trajectory.map(Wire(sample.arm, sample.modelId, sample.answer, sample.verdict, sample.rationale, _)),
+    sample =>
+      sample.trajectory.flatMap(TranscriptTrajectory.toJson)
+        .map(Wire(sample.arm, sample.modelId, sample.answer, sample.verdict, sample.rationale, _)),
   )
 
 // The full decoded transcript body for one (arm, model) run cell: every
 // sample's conversation. Version-tagged so a future shape change can be
 // detected rather than mis-decoded. Version 2: each sample's conversation is an
-// ATIF trajectory.
+// ATIF v1 trajectory (still read, upgraded to v2). Version 3: an ATIF v2
+// trajectory's records.
 final case class EvalTranscript(
     version: Int,
     samples: List[TranscriptSample],
 ) derives Schema
 
 object EvalTranscript:
-  val CurrentVersion: Int = 2
+  val CurrentVersion: Int = 3
 
   def of(samples: List[TranscriptSample]): EvalTranscript =
     EvalTranscript(CurrentVersion, samples)

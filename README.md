@@ -187,39 +187,42 @@ integration test (assert on the list) or inside an app (persist via an
 
 ### Trajectories (ATIF)
 
-Persisted transcripts are [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
-(Agent Trajectory Interchange Format) trajectories, version `ATIF-v1.8`. In
-the JSON that `EvalCodecs` writes, each `TranscriptSample` and
-`WorkspaceAttempt` holds its prompt and events as a `trajectory` field, which
-you can save as a Harbor-compatible `trajectory.json`:
+Persisted transcripts are [ATIF v2.0](https://github.com/harbor-framework/atif)
+(Agent Trajectory Interchange Format) trajectories. An ATIF v2 document is
+newline-delimited JSON: line 1 is a `meta` record, and each following line is
+a `session`, `trajectory`, `step` or `extension` record. In the JSON that
+`EvalCodecs` writes, each `TranscriptSample` and `WorkspaceAttempt` holds its
+prompt and events as a `trajectory` field. That field is an array of the
+document's records, so writing them one per line gives a `.atif.jsonl` file:
 
 ```scala
 import com.jamesward.zio_evals.atif.*
 
-val json: Either[String, String] = sample.trajectory.map(t => Atif.encode(t, indent = Some(2)))
-val read: Either[String, Trajectory] = json.flatMap(Atif.decode)  // also checks the ATIF rules
+val written: Either[String, String] = sample.trajectory.map(t => Atif.encode(TrajectoriesDocument(List(t))))
+val read: Either[String, TrajectoriesDocument] = written.flatMap(Atif.decode)  // also checks the ATIF rules
 ```
 
 The prompt becomes the user step. Each LLM turn (reasoning, message, tool
 calls, and their results) becomes one agent step, and each `Note` becomes a
-system step. Data that ATIF has no field for, such as a tool result's
-`is_error`, goes in `extra`. Reading a trajectory back gives the same events.
+system step. An agent step's `content` holds its reasoning, its message and a
+marker for each tool call. Its `actions` hold the calls, each with its result
+as `output`, and a failed tool is `errored`. Reading a trajectory back gives the
+same events.
 
-The run's usage becomes the trajectory's `final_metrics`: prompt, completion
-and cached tokens, cost, and the step count. Cache-creation tokens go in
-`final_metrics.extra` as `cache_creation_input_tokens`. A backend reports 0
-for a metric it doesn't have, so a metric that is 0 is left out rather than
-written as a measured zero.
+The run's usage becomes the trajectory's `final_metrics`: input, output,
+cache-read and cache-write tokens, cost, and the step count. A backend reports
+0 for a metric it doesn't have, so a metric that is 0 is left out rather than
+written as a measured zero. ATIF's input tokens include the cache tokens. A
+cache count larger than the input count is left out.
 
 #### Times and per-call tokens
 
 A backend that sees events as they happen records an `AgentRunResult.timeline`:
-the run's start and each event's time. Those times become each step's
-`timestamp`. Times ATIF has no field for go in `extra`: each tool call's and
-result's `timestamp`, a result's `duration_ms` since its call, and a step's
-`duration_ms` since the previous step. A backend that reports each LLM call
-emits `TranscriptEvent.LlmCall(usage)`, which becomes its step's `metrics` with
-`llm_call_count` 1.
+the run's start and each event's time. A step's `start_time` and `end_time` are
+the times of its first and last events. An action's `start_time` is when it was
+called, and its `end_time` is when its result came. A backend that reports each
+LLM call emits `TranscriptEvent.LlmCall(usage)`, which becomes its step's
+`metrics`.
 
 | Backend | Times | Per-call tokens |
 | --- | --- | --- |
@@ -227,16 +230,20 @@ emits `TranscriptEvent.LlmCall(usage)`, which becomes its step's `metrics` with
 | `ClaudeCliAgentLoop` | each line's arrival, or its own `timestamp` in a workspace | yes, from the result line's `iterations` |
 | `KiroCliAgentLoop` | each line's arrival | no (kiro-cli reports no tokens) |
 
-#### Extra fields, and exchanges with models
+#### Extensions, and exchanges with models
 
-What zio-evals writes in `extra` is a public model, `atif.Extra` (`Step`,
-`ToolCall`, `Result`, `Metrics`), with `Extra.write` and `Extra.read`. Another
-producer that writes the same fields gets the same times, failures and spans in
-the inspector. A step's `Extra.Step.exchanges` holds each exchange with a model
-that made the step (an `Extra.Exchange`: its kind, model, start, duration,
-request and response whole, error and tokens), for a producer that records them
-(a replay needs the request as sent). The inspector shows each one as a row of
-its own, with its request and response.
+ATIF has no field for some of what zio-evals records. Those values go in the
+extensions under the namespace `com.jamesward.zio-evals`, as a public model
+`atif.Extra` with `Extra.write` and `Extra.read`:
+
+- `Extra.Timed` on the message's text part and on the step's `metrics`: the
+  message's or LLM call's time, when it isn't the step's start.
+- `Extra.Action`: a call's `raw_input`, when its input isn't exactly a compact
+  JSON object, and `uncalled` for a result that no call of the step made.
+- `Extra.Step.exchanges`: each exchange with a model that made the step. An
+  `Extra.Exchange` holds its kind, model, start, duration, request and response
+  whole, error and tokens, for a producer that records them (a replay needs the
+  request as sent). The inspector shows each exchange as a row of its own.
 
 `TrajectoryFiles.writeAtomically` writes a trajectory file whole (beside it,
 then moved into place), so a reader never sees half of one: for a trajectory
@@ -244,10 +251,11 @@ rewritten as its run goes on, too.
 
 #### Trajectory files and the inspector
 
-`TrajectoryFiles` writes run results as ATIF files, one per sample
-(`<dir>/<arm>/<model>/sample-<n>.json`) or workspace attempt
-(`sample-<n>-attempt-<k>.json`). Each file's root `extra.zio_evals` records
-the run's outcome (verdict, rationale, answer):
+`TrajectoryFiles` writes run results as ATIF trajectories documents, one per
+sample (`<dir>/<arm>/<model>/sample-<n>.atif.jsonl`) or workspace attempt
+(`sample-<n>-attempt-<k>.atif.jsonl`). Each trajectory's id is its file's path
+without the extension. Its zio-evals extension records the run's outcome
+(verdict, rationale, answer), which `TrajectoryFiles.outcome` reads:
 
 ```scala
 EvalRunner.run(spec, arms, models, samples, loop, judge, TrajectoryFiles.observer())  // as each arm completes
@@ -262,16 +270,16 @@ inspector looks, under the same name the attempt's finished file will have:
 ```scala
 val parsed = ClaudeStreamJson.parse(streamSoFar, Some(startedAt))
 for
-  t <- ZIO.fromEither(TranscriptTrajectory.trajectory(TranscriptTrajectory.agent(Some(model)), prompt, parsed.events,
-         parsed.usage, parsed.timeline))   // usage: the result line's, or the LLM calls' so far
+  t <- ZIO.fromEither(TranscriptTrajectory.trajectory(TranscriptTrajectory.EmbeddedId,
+         TranscriptTrajectory.agent(Some(model)), prompt, parsed.events, parsed.usage, parsed.timeline))
   _ <- TrajectoryFiles.writeAtomically(dir.resolve(TrajectoryFiles.attemptPath(arm, model, sample, attempt)), t)
 yield ()
 ```
 
 `ToolSpan.of(trajectory)` gives each tool call's name, arguments, start and
-end, read from the times above, for measuring time spent in tools. A call
-with no result or no time has no span, and an `extra` it can't read is an
-error.
+end, read from its action's times, for measuring time spent in tools. A call
+with no result or no time has no span, and a zio-evals extension it can't read
+is an error.
 
 The trajectory inspector is a local web page for exploring them, in its own
 artifact:
@@ -285,35 +293,60 @@ table shows each one's prompt, outcome, time, steps, tool calls (and
 failures), LLM calls, tokens and cost. Below that, every step, tool call and
 result is a row with when it ran, how long it took, its tokens and a timeline
 bar. You can filter the rows, and opening one shows its message, reasoning,
-arguments, result, metrics and the step's ATIF. It reads any `.json` file that
-holds ATIF trajectories: zio-evals' files, an `EvalTranscript`, a
-`WorkspaceSampleResult`, or another agent's `trajectory.json` (embedded
-subagents included). It also lists what in a file looks like a trajectory but
-isn't valid ATIF.
+arguments, result, metrics and the step's ATIF. It reads ATIF v2 trajectories
+documents (`.atif.jsonl`), ATIF v1 files (another agent's `trajectory.json`,
+embedded subagents included, upgraded to v2), and any `.json` file that holds
+them: an `EvalTranscript`, a `WorkspaceSampleResult`. It also lists what in a
+file looks like a trajectory but isn't valid ATIF.
 
 ```bash
 ./sbta "runMain com.jamesward.zio_evals.inspector.TrajectoryInspector [--port 8078] [file-or-directory …]"   # with it on the classpath
 ```
 
 With no paths it reads `target/trajectories`, then serves http://127.0.0.1:8078.
-It lists every `.json` file under its paths, flat, each named relative to the
-path it's under: `target/trajectories/20261208-084949/arm/model/sample-1.json`
-shows as `20261208-084949/arm/model/sample-1.json`.
-It listens only on loopback, with no authentication, and serves only the
-`.json` files under its paths. Its script (Scala.js) and stylesheet (Tailwind
-CSS) are compiled when it's built, so it brings no JavaScript or Tailwind
-dependency and compiles nothing in the browser. In this build,
-`./sbta "inspector <paths>"` runs it.
+It lists every `.json` and `.jsonl` file under its paths, flat, each named
+relative to the path it's under:
+`target/trajectories/20261208-084949/arm/model/sample-1.atif.jsonl` shows as
+`20261208-084949/arm/model/sample-1.atif.jsonl`. It listens only on loopback,
+with no authentication, and serves only those files. Its script (Scala.js) and
+stylesheet (Tailwind CSS) are compiled when it's built, so it brings no
+JavaScript or Tailwind dependency and compiles nothing in the browser. In this
+build, `./sbta "inspector <paths>"` runs it.
 
-The `atif` package models the whole format with typed classes, so you can
-also write and read ATIF trajectories from other agents. Steps are an enum on
-`source`, so only agent steps can carry LLM fields. Content is text or
-image/audio parts, and subagent references must resolve. `Trajectory.violations`
-lists every cross-field rule a trajectory breaks, such as non-sequential step
-ids or a `source_call_id` with no matching call.
+#### The `atif` package
 
-`EvalTranscript` is at version 2. Transcripts written at version 1, before the
-ATIF format, don't decode.
+The `atif` package models ATIF v2.0 with typed classes, so you can also write
+and read other agents' trajectories:
+
+- `Atif.read(text)` reads an ATIF v2 document: a `TrajectoriesDocument`
+  (consolidated trajectories, each with its steps) or an `EventsDocument` (an
+  agent's event stream, which is not consolidated here). It checks the spec's
+  rules, across records too: contiguous step ids, action markers that resolve,
+  lineage, the manifest, and an events document's branches and logical steps.
+  `Checked` holds the document or every violation, and the warnings (such as a
+  start after its end) either way.
+- `Atif.readAny(text)` and `Atif.decode(text)` also read ATIF v1. They detect
+  the format the way the spec says to, and upgrade a v1 trajectory with
+  `V1Upgrade`, by the spec's normative mapping (`references/v1-migration.md`).
+  What v2 has no field for goes under the `com.harborframework.v1` extension.
+  `atif.v1` holds the v1 model, which only reads.
+- `Atif.encode` writes either document type.
+
+The types rule out what the spec does: identifiers, names and counts are opaque
+types that can't be empty or negative, and closed vocabularies are enums. A
+content part has exactly one payload, and a canonical action has exactly one
+variant (`CanonicalTarget`).
+
+`Atif.read` passes the [ATIF conformance suite](https://github.com/jamesward/atif-tck):
+`core/src/test/atif-tck/run.sh` is its adapter (after `./sbta core/atifTckClasspath`).
+Where the spec leaves a choice open, zio-evals reads an explicit `null` as an
+absent field and rejects names that v2.0 doesn't define, in any minor version.
+Its other choices are in `AtifTckAdapter.interpretations`.
+
+`EvalTranscript` is at version 3, which holds ATIF v2 trajectories. Version 2
+transcripts, which hold ATIF v1 trajectories, are read by upgrading them. The
+times and failures that v1 kept in `extra` are lost. Version 1 transcripts,
+which predate ATIF, don't decode.
 
 ### Evaluating tool calls
 
@@ -480,6 +513,24 @@ final case class Outcome(label: Option[String], passed: Boolean) derives Schema
 EvalRecords.append("tasks", Sample(at, "katas", Some("before"), passed = true, Map("compiles" -> true)))
 EvalRecords.read[Outcome]("tasks")   // Task[List[Outcome]], oldest first
 ```
+
+### Breaking changes in 0.7.0
+
+zio-evals reads and writes ATIF v2.0. ATIF v1 is still read, by upgrading it.
+
+- `atif` models ATIF v2. The v1 model moved to `atif.v1`, which only reads
+  (`V1.decode`).
+- `TranscriptTrajectory.trajectory` takes the trajectory's id and returns a
+  `TrajectoryEntry`. `steps` and `events` work on a `List[Step]`, and `usage`
+  returns a `RunUsage`.
+- `TranscriptSample.trajectory` and `WorkspaceAttempt.trajectory` are
+  `TrajectoryEntry`s. Their JSON field `trajectory` is an array of ATIF v2
+  records, and `EvalTranscript` is at version 3 (version 2 is still read).
+- `TrajectoryFiles` writes `.atif.jsonl` files. A run's outcome is in the
+  trajectory's zio-evals extension (`TrajectoryFiles.outcome`), not
+  `extra.zio_evals`.
+- `atif.Extra` holds v2 extensions: `Step` (exchanges), `Action` and `Timed`.
+- `ToolSpan.callId` is an `ActionId`.
 
 ### Breaking changes in 0.6.0
 

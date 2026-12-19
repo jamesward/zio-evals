@@ -1,217 +1,200 @@
 package com.jamesward.zio_evals.atif
 
-import zio.NonEmptyChunk
+import zio.json.*
 import zio.json.ast.Json
 import zio.test.*
+import com.jamesward.zio_evals.atif.v1.{ V1, V1Spec }
 
 object AtifSpec extends ZIOSpecDefault:
 
-  // The RFC's multi-step example (section IV), at v1.8, with a multimodal user
-  // step and a subagent added.
-  private val golden =
-    """{
-      |  "schema_version": "ATIF-v1.8",
-      |  "session_id": "025B810F-B3A2-4C67-93C0-FE7A142A947A",
-      |  "agent": {
-      |    "name": "harbor-agent",
-      |    "version": "1.0.0",
-      |    "model_name": "gemini-2.5-flash",
-      |    "tool_definitions": [
-      |      {
-      |        "type": "function",
-      |        "function": {
-      |          "name": "financial_search",
-      |          "description": "Search for financial data for a given stock ticker",
-      |          "parameters": {"type": "object", "properties": {"ticker": {"type": "string"}}, "required": ["ticker"]}
-      |        }
-      |      }
-      |    ]
-      |  },
-      |  "notes": "Initial test trajectory",
-      |  "final_metrics": {"total_prompt_tokens": 1120, "total_completion_tokens": 124, "total_cached_tokens": 200, "total_cost_usd": 0.00078, "total_steps": 3},
-      |  "subagent_trajectories": [
-      |    {
-      |      "schema_version": "ATIF-v1.8",
-      |      "trajectory_id": "quote-lookup",
-      |      "agent": {"name": "quote-agent", "version": "0.1"},
-      |      "steps": [{"step_id": 1, "source": "user", "message": "GOOGL"}]
-      |    }
-      |  ],
-      |  "steps": [
-      |    {
-      |      "step_id": 1,
-      |      "timestamp": "2025-10-11T10:30:00Z",
-      |      "source": "user",
-      |      "message": [
-      |        {"type": "text", "text": "What is the current trading price of Alphabet (GOOGL)?"},
-      |        {"type": "audio", "source": {"media_type": "audio/mp3", "path": "audio/q.mp3", "duration_sec": 3.2}}
-      |      ]
-      |    },
-      |    {
-      |      "step_id": 2,
-      |      "timestamp": "2025-10-11T10:30:02.158090",
-      |      "source": "agent",
-      |      "model_name": "gemini-2.5-flash",
-      |      "reasoning_effort": "medium",
-      |      "message": "I will search for the current trading price and volume for GOOGL.",
-      |      "reasoning_content": "The request requires two data points.",
-      |      "tool_calls": [
-      |        {"tool_call_id": "call_price_1", "function_name": "financial_search", "arguments": {"ticker": "GOOGL", "metric": "price"}},
-      |        {"tool_call_id": "call_volume_2", "function_name": "financial_search", "arguments": {"ticker": "GOOGL", "metric": "volume"}, "extra": {"retries": 1}}
-      |      ],
-      |      "observation": {
-      |        "results": [
-      |          {"source_call_id": "call_price_1", "content": "GOOGL is currently trading at $185.35"},
-      |          {"source_call_id": "call_volume_2", "content": "GOOGL volume: 1.5M shares traded."},
-      |          {"content": "delegated", "subagent_trajectory_ref": [{"trajectory_id": "quote-lookup", "session_id": "s-1"}]}
-      |        ]
-      |      },
-      |      "metrics": {"prompt_tokens": 520, "completion_tokens": 80, "cached_tokens": 200, "cost_usd": 0.00045, "logprobs": [-0.1, -0.05]},
-      |      "llm_call_count": 1
-      |    },
-      |    {
-      |      "step_id": 3,
-      |      "source": "agent",
-      |      "reasoning_effort": 0.4,
-      |      "message": "As of 10:30 AM, GOOGL is trading at $185.35.",
-      |      "extra": {"citations": ["call_price_1"]}
-      |    }
-      |  ]
-      |}""".stripMargin
+  // SPEC.md's paired example (Overview): one run as an events document and as the trajectories document it consolidates to.
+  private val events =
+    """{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events","create_time":"2026-10-30T18:00:00Z"}}
+      |{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-0","timestamp":"2026-10-30T18:00:00Z","trajectory":{"agent":{"name":"my-agent","model":{"name":"claude-sonnet-4-5"}}}}}
+      |{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-1","timestamp":"2026-10-30T18:00:01Z","step":{"source":"user","content":[{"text":"Check git status and recent commits."}]}}}
+      |{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-2","timestamp":"2026-10-30T18:00:02Z","response_id":"msg_1","step":{"source":"agent","content":[{"text":"Checking both now."},{"action_id":"call_1"},{"action_id":"call_2"}],"actions":[{"action_id":"call_1","name":"Bash","arguments":{"command":"git status -s"},"canonical":{"shell_command":{"command":"git status -s"}}},{"action_id":"call_2","name":"Bash","arguments":{"command":"git log -n 2 --oneline"},"canonical":{"shell_command":{"command":"git log -n 2 --oneline"}}}],"stop_reason":"tools"}}}
+      |{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-3","timestamp":"2026-10-30T18:00:03Z","action":{"action_id":"call_2","output":[{"text":"a1b2c3d Fix auth retry"}],"canonical":{"shell_command":{"exit_code":0}}}}}
+      |{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-4","timestamp":"2026-10-30T18:00:04Z","action":{"action_id":"call_1","output":[{"text":"M src/auth.py"}],"canonical":{"shell_command":{"exit_code":0}}}}}
+      |{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-5","timestamp":"2026-10-30T18:00:05Z","response_id":"msg_2","step":{"source":"agent","content":[{"text":"src/auth.py has uncommitted changes since a1b2c3d."}],"stop_reason":"completed"}}}
+      |""".stripMargin
 
-  private val agent = Agent("test-agent", "1.0")
+  private val trajectories =
+    """{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories","create_time":"2026-10-30T18:00:06Z"}}
+      |{"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"my-agent","model":{"name":"claude-sonnet-4-5"}},"status":"completed","step_count":3,"first_step_id":1,"start_time":"2026-10-30T18:00:01Z","end_time":"2026-10-30T18:00:05Z"}}
+      |{"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"event_ids":["ev-1"],"source":"user","start_time":"2026-10-30T18:00:01Z","end_time":"2026-10-30T18:00:01Z","content":[{"type":"text","text":"Check git status and recent commits."}]}}
+      |{"type":"step","trajectory_id":"traj-1","step":{"step_id":2,"event_ids":["ev-2"],"source":"agent","start_time":"2026-10-30T18:00:02Z","end_time":"2026-10-30T18:00:04Z","content":[{"type":"text","text":"Checking both now."},{"type":"action","action_id":"call_1"},{"type":"action","action_id":"call_2"}],"actions":[{"action_id":"call_1","event_ids":["ev-2","ev-4"],"name":"Bash","arguments":{"command":"git status -s"},"output":[{"type":"text","text":"M src/auth.py"}],"end_time":"2026-10-30T18:00:04Z","canonical":{"type":"shell_command","shell_command":{"command":"git status -s","exit_code":0}}},{"action_id":"call_2","event_ids":["ev-2","ev-3"],"name":"Bash","arguments":{"command":"git log -n 2 --oneline"},"output":[{"type":"text","text":"a1b2c3d Fix auth retry"}],"end_time":"2026-10-30T18:00:03Z","canonical":{"type":"shell_command","shell_command":{"command":"git log -n 2 --oneline","exit_code":0}}}],"stop_reason":"tools"}}
+      |{"type":"step","trajectory_id":"traj-1","step":{"step_id":3,"event_ids":["ev-5"],"source":"agent","start_time":"2026-10-30T18:00:05Z","end_time":"2026-10-30T18:00:05Z","content":[{"type":"text","text":"src/auth.py has uncommitted changes since a1b2c3d."}],"stop_reason":"completed"}}
+      |""".stripMargin
 
-  private def trajectory(step: Step, more: Step*): Trajectory = Trajectory(agent, NonEmptyChunk(step, more*), AtifVersion.Current)
+  private def lines(document: String) = document.linesIterator.toVector
 
-  def spec = suite("ATIF")(
-    test("reads the RFC example into the typed model") {
-      val decoded = Atif.decode(golden)
-      val steps   = decoded.map(_.steps.toList).getOrElse(Nil)
+  // The document with line `n` (1-based) replaced.
+  private def withLine(document: String, n: Int, line: String) = lines(document).updated(n - 1, line).mkString("\n")
+
+  private def trajectoriesOf(checked: Checked[AtifDocument]): Option[TrajectoriesDocument] =
+    checked.result.toOption.collect { case d: TrajectoriesDocument => d }
+
+  private def eventsOf(checked: Checked[AtifDocument]): Option[EventsDocument] =
+    checked.result.toOption.collect { case d: EventsDocument => d }
+
+  private def errors[A](checked: Checked[A]): List[String] = checked.result.left.toOption.toList.flatMap(_.toList.map(_.render))
+
+  def spec = suite("ATIF v2")(
+    test("reads a trajectories document into the typed model") {
+      val read = Atif.read(trajectories)
+      val doc = read.result.toOption.collect { case d: TrajectoriesDocument => d }
+      val step2 = doc.flatMap(_.trajectories.head.steps.lift(1))
       assertTrue(
-        decoded.map(_.schemaVersion) == Right(AtifVersion.V1_8),
-        decoded.map(_.agent.toolDefinitions.map(_.function.name)) == Right(List("financial_search")),
-        decoded.map(_.hasMultimodalContent) == Right(true),
-        decoded.map(_.subagentTrajectories.flatMap(_.trajectoryId)) == Right(List(TrajectoryId("quote-lookup"))),
-        steps.collect { case Step.User(_, Content.Parts(parts), _, _, _, _, _) => parts }.flatten.lift(1) ==
-          Some(ContentPart.Audio(AudioSource(AudioMediaType.Mpeg, "audio/q.mp3", Some(3.2)))),
-        steps.collect { case a: Step.Agent => a.reasoningEffort } ==
-          List(Some(ReasoningEffort.Level("medium")), Some(ReasoningEffort.Score(0.4))),
-        steps.collect { case a: Step.Agent => a.toolCalls.map(_.id) }.flatten ==
-          List(ToolCallId("call_price_1"), ToolCallId("call_volume_2")),
-        steps.flatMap(_.observation.toList.flatMap(_.results.toList.flatMap(_.subagentTrajectoryRefs))) ==
-          List(SubagentTrajectoryRef(SubagentTarget.Embedded(TrajectoryId("quote-lookup")), Some(SessionId("s-1")))),
-      )
-    },
-    test("writes what it reads, without nulls, the audio type canonical") {
-      val decoded = Atif.decode(golden)
-      val written = decoded.map(t => Atif.encode(t))
-      assertTrue(
-        written.flatMap(Atif.decode) == decoded,
-        written.exists(json => !json.contains("null") && json.contains("\"audio/mpeg\"") && !json.contains("\"tool_calls\":[]")),
-      )
-    },
-    test("collects every rule a trajectory breaks") {
-      val t = trajectory(
-        Step.User(stepId = 1, message = Content("hi")),
-        Step.Agent(
-          stepId = 3,
-          message = Content(""),
-          reasoningContent = Some("thinking"),
-          metrics = Some(Metrics(promptTokens = Some(1))),
-          llmCallCount = Some(0),
-          toolCalls = List(ToolCall(ToolCallId("a"), "f", Json.Obj())),
-          observation = Some(Observation(ObservationResult(sourceCallId = Some(ToolCallId("b"))))),
+        read.warnings == Nil,
+        doc.map(_.trajectories.map(t => (t.id.value, t.steps.map(_.stepId.value)))).contains(List("traj-1" -> List(1, 2, 3))),
+        step2.map(_.content.collect { case m: ActionMarker => m.actionId.value }).contains(List("call_1", "call_2")),
+        step2.flatMap(_.action(ActionId("call_1"))).flatMap(_.canonical).map(_.target).contains(
+          CanonicalTarget.Semantic(CanonicalShellCommand(command = "git status -s", exitCode = Some(0)))
         ),
-      ).copy(subagentTrajectories = List(
-        trajectory(Step.User(1, Content("x"))),
-        trajectory(Step.User(1, Content("y"))).copy(trajectoryId = Some(TrajectoryId("s"))),
-        trajectory(Step.User(2, Content("z"))).copy(trajectoryId = Some(TrajectoryId("s"))),
-      ))
-      assertTrue(
-        t.violations.map(_.path) == List(
-          "steps[1].step_id",
-          "steps[1].metrics",
-          "steps[1].reasoning_content",
-          "steps[1].observation.results[0].source_call_id",
-          "subagent_trajectories[0].trajectory_id",
-          "subagent_trajectories",
-          "subagent_trajectories[2].steps[0].step_id",
-        ),
-        Atif.decode(Atif.encode(t)).left.exists(_.contains("steps[1].step_id: expected 2 (sequential from 1), got 3")),
+        step2.flatMap(_.stopReason).contains(StopReason.Tools),
       )
     },
-    test("rejects what the types rule out") {
-      def rejects(json: String) = Atif.decode(json).isLeft
-      def doc(version: String = "ATIF-v1.8", step: String) =
-        s"""{"schema_version": "$version", "agent": {"name": "a", "version": "1"}, "steps": [$step]}"""
+    test("writes what it reads, one record a line, without nulls") {
+      val read = trajectoriesOf(Atif.read(trajectories))
+      val written = read.map(Atif.encode)
       assertTrue(
-        !rejects(doc(step = """{"step_id": 1, "source": "user", "message": "hi"}""")),
-        rejects(doc(version = "ATIF-v1.6", step = """{"step_id": 1, "source": "user", "message": "hi"}""")),
-        rejects("""{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": []}"""),
-        rejects(doc(step = """{"step_id": 1, "source": "user", "message": "hi", "reasoning_content": "no"}""")),
-        rejects(doc(step = """{"step_id": 1, "source": "robot", "message": "hi"}""")),
-        rejects(doc(step = """{"step_id": 1, "source": "user", "message": [{"type": "image", "source": {"media_type": "audio/wav", "path": "a.wav"}}]}""")),
-        rejects(doc(step = """{"step_id": 1, "source": "user", "message": [{"type": "text", "text": "a", "source": {"media_type": "image/png", "path": "a.png"}}]}""")),
-        rejects(doc(step = """{"step_id": 1, "source": "user", "message": "hi", "timestamp": "yesterday"}""")),
-        rejects(doc(step = """{"step_id": 1, "source": "system", "message": "x", "observation": {"results": [{"subagent_trajectory_ref": [{"session_id": "s"}]}]}}""")),
-        rejects(doc(step = """{"step_id": 1, "source": "agent", "message": "x", "tool_calls": [{"tool_call_id": "a", "function_name": "f", "arguments": []}]}""")),
+        read.isDefined,
+        written.flatMap(w => trajectoriesOf(Atif.read(w))) == read,
+        written.exists(w => !w.contains("null") && lines(w).size == lines(trajectories).size),
       )
     },
-    test("reads only JSON numbers where ATIF has numbers") {
-      def at(step: String, finalMetrics: String = "") =
-        Atif.decode(
-          s"""{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": [$step]$finalMetrics}"""
+    test("reads an events document, and writes it back the same") {
+      val read = eventsOf(Atif.read(events))
+      assertTrue(
+        read.map(_.records.size).contains(6),
+        read.flatMap(d => eventsOf(Atif.read(Atif.encode(d)))) == read,
+      )
+    },
+    test("checks each record against the schema") {
+      assertTrue(
+        // a consolidated content part carries its type
+        errors(Atif.read(withLine(trajectories, 3, lines(trajectories)(2).replace("""{"type":"text","text"""", """{"text"""))))
+          .exists(_.startsWith("/3:")),
+        // integers are JSON numbers, and token counts aren't negative
+        errors(Atif.read(trajectories.replace(""""step_count":3""", """"step_count":"3""""))).nonEmpty,
+        errors(Atif.read(trajectories.replace(""""step_id":1,""", """"step_id":0,"""))).nonEmpty,
+        // timestamps are RFC 3339, with an offset
+        errors(Atif.read(trajectories.replace("2026-10-30T18:00:06Z", "2026-10-30T18:00:06"))).exists(_.startsWith("/1:")),
+        // a field the schema doesn't define
+        errors(Atif.read(trajectories.replace(""""status":"completed"""", """"status":"completed","colour":"red""""))).nonEmpty,
+      )
+    },
+    test("checks the rules across records") {
+      val step2 = lines(trajectories)(3)
+      assertTrue(
+        // an action marker names an action of its step
+        errors(Atif.read(trajectories.replace("""{"type":"action","action_id":"call_2"}""", """{"type":"action","action_id":"call_9"}""")))
+          .exists(_.contains("no action 'call_9'")),
+        // steps are contiguous from first_step_id, and step_count counts them
+        errors(Atif.read(lines(trajectories).patch(3, Nil, 1).mkString("\n"))).exists(_.contains("expected step_id 2, found 3")),
+        // a trajectory's steps follow its record
+        errors(Atif.read((lines(trajectories).take(1) ++ List(step2) ++ lines(trajectories).drop(1)).mkString("\n")))
+          .exists(_.contains("comes before its trajectory record")),
+        // line 1 is the meta record
+        errors(Atif.read(lines(trajectories).drop(1).mkString("\n"))) == List("/1: line 1 must be a meta record"),
+        errors(Atif.read("")) == List("the document is empty"),
+      )
+    },
+    test("an events document's markers resolve in the logical step its events fold into") {
+      // msg_2 is a new step: call_1 is declared by msg_1's
+      val elsewhere = events.replace(
+        """"content":[{"text":"src/auth.py has uncommitted changes since a1b2c3d."}]""",
+        """"content":[{"text":"src/auth.py has uncommitted changes since a1b2c3d."},{"action_id":"call_1"}]""",
+      )
+      assertTrue(errors(Atif.read(elsewhere)).exists(_.contains("no action 'call_1' in this step")))
+    },
+    test("warnings don't make a document invalid") {
+      val inverted = trajectories.replace(
+        """"start_time":"2026-10-30T18:00:01Z","end_time":"2026-10-30T18:00:05Z"""",
+        """"start_time":"2026-10-30T18:00:06Z","end_time":"2026-10-30T18:00:05Z"""",
+      )
+      val repeated = events + lines(events)(2) + "\n"
+      assertTrue(
+        Atif.read(inverted).result.isRight,
+        Atif.read(inverted).warnings.map(_.render) == List("/2/trajectory: start_time is after end_time"),
+        Atif.read(repeated).result.isRight,
+        Atif.read(repeated).warnings.map(_.render) == List("/8/event/event_id: event_id 'ev-1' is repeated (deduplicated)"),
+      )
+    },
+    suite("upgrading ATIF v1")(
+      test("a v1 trajectory is read as a v2 trajectories document") {
+        val upgraded = Atif.decode(V1Spec.golden)
+        val root = upgraded.toOption.flatMap(_.trajectories.headOption)
+        val step2 = root.flatMap(_.steps.lift(1))
+        assertTrue(
+          upgraded.map(_.trajectories.map(_.id.value)) == Right(List("025B810F-B3A2-4C67-93C0-FE7A142A947A", "quote-lookup")),
+          upgraded.map(_.sessions.map(_.id.value)) == Right(List("025B810F-B3A2-4C67-93C0-FE7A142A947A")),
+          root.map(_.trajectory.agent.tools.map(t => (t.name.value, t.inputSchema.isDefined))).contains(List("financial_search" -> true)),
+          root.flatMap(_.trajectory.finalMetrics).map(m => (m.totalInputTokens, m.totalCacheReadTokens)) ==
+            Some((Tokens.from(1120).toOption, Tokens.from(200).toOption)),
+          // reasoning first, then the message, then a marker for each tool call
+          step2.map(_.content.map {
+            case OutputPart.Reasoning(_, _, _) => "reasoning"
+            case OutputPart.Text(_, _, _)      => "text"
+            case m: ActionMarker               => m.actionId.value
+            case other                         => other.toString
+          }).contains(List("reasoning", "text", "call_price_1", "call_volume_2")),
+          // each call joined with its result; a result with no call is an internal action
+          step2.map(_.actions.map(a => (a.actionId.value, a.name.value, a.output))).contains(List(
+            ("call_price_1", "financial_search", List(OutputPart.Text("GOOGL is currently trading at $185.35"))),
+            ("call_volume_2", "financial_search", List(OutputPart.Text("GOOGL volume: 1.5M shares traded."))),
+            ("2-obs-0", "observation", List(OutputPart.Text("delegated"))),
+          )),
+          step2.flatMap(_.actions.lift(2)).flatMap(_.canonical).map(_.target).contains(
+            CanonicalTarget.Semantic(CanonicalSubagent(trajectoryId = Some("quote-lookup")))
+          ),
+          // a local time is read as UTC; the model and its effort are the step's model
+          step2.flatMap(_.startTime).map(_.value).contains("2025-10-11T10:30:02.158090Z"),
+          step2.flatMap(_.model).map(m => (m.name, m.reasoningEffort)).contains((Some("gemini-2.5-flash"), Some("medium"))),
+          // the subagent is a sibling trajectory, its parent the root
+          upgraded.map(_.trajectories(1).trajectory.parentTrajectoryId.map(_.value)) ==
+            Right(Some("025B810F-B3A2-4C67-93C0-FE7A142A947A")),
         )
-      def agentStep(fields: String) = s"""{"step_id": 1, "source": "agent", "message": "x", $fields}"""
-      val quoted = List(
-        """{"step_id": "1", "source": "user", "message": "hi"}""",
-        agentStep(""""llm_call_count": "1""""),
-        agentStep(""""metrics": {"prompt_tokens": "100"}"""),
-        agentStep(""""metrics": {"prompt_tokens": " 10"}"""),
-        agentStep(""""metrics": {"cost_usd": "0.001"}"""),
-        agentStep(""""metrics": {"logprobs": ["-0.1"]}"""),
-        agentStep(""""metrics": {"completion_token_ids": ["7"]}"""),
-        """{"step_id": 1, "source": "user", "message": [{"type": "audio", "source": {"media_type": "audio/wav", "path": "a.wav", "duration_sec": "3.2"}}]}""",
-      )
-      val user = """{"step_id": 1, "source": "user", "message": "hi"}"""
-      assertTrue(
-        quoted.forall(step => at(step).isLeft),
-        at(user, """, "final_metrics": {"total_prompt_tokens": "220"}""").isLeft,
-        at(user, """, "final_metrics": {"total_cost_usd": "0.001"}""").isLeft,
-        at(user, """, "final_metrics": {"total_steps": true}""").isLeft,
-        at("""{"step_id": "1", "source": "user", "message": "hi"}""").left.exists(_.contains("expected an integer, got the string \"1\"")),
-        at("""{"step_id": 1.5, "source": "user", "message": "hi"}""").left.exists(_.contains("expected an integer, got 1.5")),
-        at("""{"step_id": 1.0, "source": "user", "message": "hi"}""").map(_.steps.head.stepId) == Right(1),
-        at(agentStep(""""metrics": {"prompt_tokens": 1e2, "cost_usd": 0.5, "logprobs": [-1, -0.25]}"""))
-          .map(_.steps.head match
-            case a: Step.Agent => a.metrics.map(m => (m.promptTokens, m.costUsd, m.logprobs))
-            case _             => None) == Right(Some((Some(100L), Some(0.5), List(-1.0, -0.25)))),
-      )
-    },
-    test("requires the fields ATIF requires") {
-      val user = """[{"step_id": 1, "source": "user", "message": "hi"}]"""
-      assertTrue(
-        Atif.decode(s"""{"agent": {"name": "a", "version": "1"}, "steps": $user}""").left.exists(_.contains("schema_version")),
-        Atif.decode(
-          s"""{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": $user,
-             |"subagent_trajectories": [{"trajectory_id": "s", "agent": {"name": "b", "version": "1"}, "steps": $user}]}""".stripMargin
-        ).isLeft,
-        Atif.decode(
-          """{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": [{"step_id": 1, "source": "agent", "message": "x",
-            |"tool_calls": [{"tool_call_id": "c", "function_name": "f"}]}]}""".stripMargin
-        ).left.exists(_.contains("arguments")),
-      )
-    },
-    test("a subagent ref reads every resolvable form") {
-      def ref(fields: String) =
-        Atif.decode(
-          s"""{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"}, "steps": [{"step_id": 1, "source": "system", "message": "x",
-             |"observation": {"results": [{"subagent_trajectory_ref": [{$fields}]}]}}]}""".stripMargin
-        ).map(_.steps.head.observation.toList.flatMap(_.results.head.subagentTrajectoryRefs).map(_.target))
-      assertTrue(
-        ref(""""trajectory_path": "sub.json"""") == Right(List(SubagentTarget.External("sub.json"))),
-        ref(""""trajectory_id": "t", "trajectory_path": "sub.json"""") ==
-          Right(List(SubagentTarget.EmbeddedAndExternal(TrajectoryId("t"), "sub.json"))),
-      )
-    },
+      },
+      test("the upgraded document is valid ATIF v2") {
+        val upgraded = Atif.decode(V1Spec.golden)
+        val reread = upgraded.map(d => Atif.read(Atif.encode(d)))
+        assertTrue(upgraded.isRight, reread.map(trajectoriesOf) == upgraded.map(Some(_)), reread.map(_.warnings) == Right(Nil))
+      },
+      test("what v2 has no field for is kept under com.harborframework.v1") {
+        val upgraded = V1.decode(V1Spec.golden).flatMap(V1Upgrade.upgrade(_))
+        val root = upgraded.toOption.flatMap(_.trajectories.headOption)
+        def compat(extensions: Option[Extensions]) =
+          V1Upgrade.CompatNamespace.toOption.flatMap(ns => extensions.flatMap(_.get(ns)))
+        val volume = root.flatMap(_.steps.lift(1)).flatMap(_.actions.lift(1))
+        assertTrue(
+          compat(root.flatMap(_.trajectory.extensions)).exists(_.toJson.contains(""""schema_version":"ATIF-v1.8"""")),
+          compat(root.flatMap(_.trajectory.extensions)).exists(_.toJson.contains(""""omitted_trajectory_id":true""")),
+          compat(volume.flatMap(_.extensions)).exists(_.toJson.contains(""""tool_call_extra":{"retries":1}""")),
+          compat(root.flatMap(_.steps.headOption).flatMap(_.extensions)).isEmpty,
+        )
+      },
+      test("a v1 metric v2 can't hold (a negative cost) is kept under com.harborframework.v1, not a failure") {
+        val refund = """{"schema_version": "ATIF-v1.8", "session_id": "s", "agent": {"name": "a", "version": "1"},
+                       |"steps": [{"step_id": 1, "source": "agent", "message": "x",
+                       |"metrics": {"prompt_tokens": 10, "cached_tokens": 40, "cost_usd": -0.5}}]}""".stripMargin
+        val metrics = Atif.decode(refund).toOption.flatMap(_.trajectories.head.steps.head.metrics)
+        val compat = V1Upgrade.CompatNamespace.toOption.flatMap(ns => metrics.flatMap(_.extensions).flatMap(_.get(ns)))
+        assertTrue(
+          metrics.map(m => (m.inputTokens, m.cacheReadTokens, m.costUsd)) == Some((Tokens.from(10).toOption, None, None)),
+          compat.exists(_.toJson.contains(""""unpromoted_metrics":{"cached_tokens":40,"cost_usd":-0.5}""")),
+        )
+      },
+      test("a v1 trajectory with neither id needs one given") {
+        val anonymous = """{"schema_version": "ATIF-v1.8", "agent": {"name": "a", "version": "1"},
+                          |"steps": [{"step_id": 1, "source": "user", "message": "hi"}]}""".stripMargin
+        val v1 = V1.decode(anonymous)
+        assertTrue(
+          v1.flatMap(V1Upgrade.upgrade(_)).isLeft,
+          v1.flatMap(V1Upgrade.upgrade(_, Some(TrajectoryId("t")))).map(_.trajectories.map(_.id.value)) == Right(List("t")),
+        )
+      },
+    ),
   )
+
+  private given CanEqual[Json, Json] = CanEqual.derived
