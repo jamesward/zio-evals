@@ -532,6 +532,16 @@ zio-evals reads and writes ATIF v2.0. ATIF v1 is still read, by upgrading it.
 - `atif.Extra` holds v2 extensions: `Step` (exchanges), `Action` and `Timed`.
 - `ToolSpan.callId` is an `ActionId`.
 
+Migrating a host that stores trajectories in its own records (for example a
+database column of `Trajectory` JSON): store the trajectory as `Json` with
+`TranscriptTrajectory.toJson`, and read it back with
+`TranscriptTrajectory.fromJson`, as `TranscriptSample` does. `fromJson` also
+reads an ATIF v1 trajectory object, so rows written before 0.7.0 still read.
+Pass `TranscriptTrajectory.EmbeddedId` (or your own `TrajectoryId`) to
+`trajectory`, and read the steps from the returned `TrajectoryEntry`. Rolling
+back past 0.7.0 leaves the older build unable to read rows written in the new
+format.
+
 ### Breaking changes in 0.6.0
 
 `Atif.decode` now passes the [ATIF conformance suite](https://github.com/jamesward/atif-tck)
