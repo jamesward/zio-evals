@@ -1,5 +1,5 @@
 addSbtPlugin("com.github.sbt" % "sbt-ci-release" % "1.12.1")
-addSbtPlugin("com.skillsjars" % "skillsjars-sbt-plugin" % "0.1.0")
+addSbtPlugin("com.skillsjars" % "skillsjars-sbt-plugin" % "0.1.1")
 // The trajectory inspector's Tailwind classes (`tw"…"`), checked when they compile and compiled into its stylesheet
 addSbtPlugin("com.jamesward" % "sbt-tailwind4s" % "0.0.6")
 // sibling checkouts listed in a gitignored .local-deps instead of their releases
